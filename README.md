@@ -83,6 +83,20 @@ curl http://127.0.0.1:17788/ping
 
 ### Output / Console
 | `/output/logs?limit=100&level=MessageError` | `/output/clear` |
+| `/output/history?limit=200&level=Error` | `LogService:GetLogHistory()` — Studio 启动至今全部 log, 比 /logs 更全 |
+
+### Sound / Audio (试听 + ID 验证)
+| Path | Method | 说明 |
+|---|---|---|
+| `/sound/probe?id=N&timeout=5` | GET | 临时建 Sound 等 IsLoaded, 返回 `{isLoaded, timeLength}` |
+| `/sound/play?id=N&volume=0.4&duration=8` | GET/POST | Studio 里试播 8 秒, 自动停 |
+| `/sound/stop` | GET | 停所有试播 + 清 `_RobloxRpc_Probe` folder |
+
+### Marketplace
+| Path | Method | 说明 |
+|---|---|---|
+| `/market/info?id=N` | GET | plugin 走 `economy.roblox.com/v2/assets/N/details` 拿元数据 (`{name, creator, isPublicDomain, assetTypeId}`) |
+| `/market/search?keyword=X&assetType=Model&limit=30` | GET | ⚠ experimental: catalog 公开 search, Audio 自 2024 privacy 后基本搜不到, Model/Decal/Mesh 仍可搜 |
 
 ### Batch
 | `POST /batch` body=`{commands:[...], stop_on_error?:true}` |

@@ -10,6 +10,7 @@ local Selection            = game:GetService("Selection")
 local LogService           = game:GetService("LogService")
 local RunService           = game:GetService("RunService")
 local ChangeHistoryService = game:GetService("ChangeHistoryService")
+local SoundService         = game:GetService("SoundService")
 
 local BROKER       = "http://127.0.0.1:17788"
 local LOG_BUF_MAX  = 1000
@@ -410,6 +411,212 @@ end
 handlers["/output/clear"] = function(params, body)
     logBuffer = {}
     return { ok = true }
+end
+
+-- /output/history — LogService:GetLogHistory() 一次拿 Studio 从启动到现在的所有 log
+-- (不局限 plugin 加载之后, 比 /output/logs 更全, 但每次都重新调用 API)
+handlers["/output/history"] = function(params, body)
+    local limit = tonumber(params.limit) or 200
+    local level = params.level  -- 可选过滤: Output/Info/Warning/Error (与 Enum.MessageType.Name 一致)
+    local history = LogService:GetLogHistory()
+    local total = #history
+    local startIdx = math.max(1, total - limit + 1)
+    local res = {}
+    for i = startIdx, total do
+        local e = history[i]
+        local typeName = e.messageType and e.messageType.Name or "Output"
+        if not level or typeName == level or typeName == ("Message" .. level) then
+            table.insert(res, {
+                msg  = e.message,
+                time = e.timestamp,
+                type = typeName,
+            })
+        end
+    end
+    return {
+        total    = total,
+        returned = #res,
+        history  = res,
+    }
+end
+
+----------------------------------------------------------------------
+-- Sound / Audio (probe / play / stop)  +  Marketplace info / search
+----------------------------------------------------------------------
+
+local PROBE_FOLDER_NAME = "_RobloxRpc_Probe"
+local probeSounds       = {}  -- id -> Sound (currently playing)
+
+local function getProbeFolder()
+    local f = workspace:FindFirstChild(PROBE_FOLDER_NAME)
+    if not f then
+        f = Instance.new("Folder")
+        f.Name      = PROBE_FOLDER_NAME
+        f.Archivable= false  -- 不进保存
+        f.Parent    = workspace
+    end
+    return f
+end
+
+local function stopAllProbes()
+    local count = 0
+    for k, s in pairs(probeSounds) do
+        if s and s.Parent then
+            pcall(function() s:Stop() end)
+            pcall(function() s:Destroy() end)
+            count = count + 1
+        end
+        probeSounds[k] = nil
+    end
+    local f = workspace:FindFirstChild(PROBE_FOLDER_NAME)
+    if f then
+        for _, c in ipairs(f:GetChildren()) do
+            pcall(function() c:Destroy() end)
+        end
+    end
+    return count
+end
+
+handlers["/sound/probe"] = function(params, body)
+    local id = tonumber(params.id or (body and body.id))
+    if not id then return nil, "missing id" end
+    local timeout = tonumber(params.timeout or (body and body.timeout)) or 5
+    local parent = getProbeFolder()
+    local sound = Instance.new("Sound")
+    sound.Name    = "probe_" .. id
+    sound.SoundId = "rbxassetid://" .. id
+    sound.Volume  = 0
+    sound.Parent  = parent
+    local start = os.clock()
+    while not sound.IsLoaded and (os.clock() - start) < timeout do
+        task.wait(0.1)
+    end
+    local result = {
+        id          = id,
+        isLoaded    = sound.IsLoaded,
+        timeLength  = sound.TimeLength,
+        soundId     = sound.SoundId,
+        elapsed     = os.clock() - start,
+    }
+    pcall(function() sound:Destroy() end)
+    return result
+end
+
+handlers["/sound/play"] = function(params, body)
+    local id        = tonumber(params.id or (body and body.id))
+    local volume    = tonumber(params.volume or (body and body.volume)) or 0.4
+    local duration  = tonumber(params.duration or (body and body.duration)) or 8
+    local looped    = (body and body.looped) or (params.looped == "true")
+    if not id then return nil, "missing id" end
+    stopAllProbes()
+    local parent = getProbeFolder()
+    local sound = Instance.new("Sound")
+    sound.Name    = "play_" .. id
+    sound.SoundId = "rbxassetid://" .. id
+    sound.Volume  = volume
+    sound.Looped  = looped and true or false
+    sound.Parent  = parent
+    -- 等加载
+    local start = os.clock()
+    while not sound.IsLoaded and (os.clock() - start) < 5 do
+        task.wait(0.1)
+    end
+    if not sound.IsLoaded then
+        pcall(function() sound:Destroy() end)
+        return nil, "sound failed to load within 5s, id=" .. id
+    end
+    -- Edit mode: 必须用 SoundService:PlayLocalSound, sound:Play() 在 Edit 不出声
+    SoundService:PlayLocalSound(sound)
+    probeSounds[id] = sound
+    task.delay(duration, function()
+        local s = probeSounds[id]
+        if s and s.Parent then
+            pcall(function() s:Stop() end)
+            pcall(function() s:Destroy() end)
+        end
+        probeSounds[id] = nil
+    end)
+    return {
+        id         = id,
+        volume     = volume,
+        duration   = duration,
+        looped     = sound.Looped,
+        timeLength = sound.TimeLength,
+    }
+end
+
+handlers["/sound/stop"] = function(params, body)
+    return { stopped = stopAllProbes() }
+end
+
+handlers["/market/info"] = function(params, body)
+    local id = tonumber(params.id or (body and body.id))
+    if not id then return nil, "missing id" end
+    local url = "https://economy.roblox.com/v2/assets/" .. id .. "/details"
+    local ok, response = pcall(function() return HttpService:GetAsync(url, true) end)
+    if not ok then return nil, "fetch failed: " .. tostring(response) end
+    local okJ, data = pcall(function() return HttpService:JSONDecode(response) end)
+    if not okJ or type(data) ~= "table" then return nil, "parse failed" end
+    return {
+        id             = id,
+        name           = data.Name,
+        description    = data.Description,
+        creator        = data.Creator and data.Creator.Name,
+        creatorId      = data.Creator and data.Creator.Id,
+        assetTypeId    = data.AssetTypeId,
+        isPublicDomain = data.IsPublicDomain,
+        isForSale      = data.IsForSale,
+        priceInRobux   = data.PriceInRobux,
+        created        = data.Created,
+        updated        = data.Updated,
+    }
+end
+
+local MARKET_CATEGORY = {
+    Audio   = 9,
+    Model   = 10,
+    Decal   = 1,
+    Mesh    = 40,
+    Plugin  = 38,
+    Video   = 62,
+    Animation = 32,
+}
+
+-- ⚠ experimental: catalog 公开搜 audio 自 2024 privacy update 后基本拿不到;
+-- Model / Decal / Mesh 公开可搜。authenticated 调要 Studio session cookie,
+-- plugin HttpService 默认不自动注入 — 此 endpoint 走未认证 catalog API.
+handlers["/market/search"] = function(params, body)
+    local keyword   = params.keyword or (body and body.keyword) or ""
+    local assetType = params.assetType or (body and body.assetType) or "Model"
+    local limit     = tonumber(params.limit) or 30
+    local catId     = MARKET_CATEGORY[assetType]
+    if not catId then
+        return nil, "unknown assetType: " .. assetType .. " (Audio/Model/Decal/Mesh/Plugin/Video/Animation)"
+    end
+    local url = string.format(
+        "https://catalog.roblox.com/v1/search/items?category=%d&keyword=%s&limit=%d",
+        catId, HttpService:UrlEncode(keyword), math.min(limit, 60)
+    )
+    local ok, response = pcall(function() return HttpService:GetAsync(url, true) end)
+    if not ok then return nil, "search failed: " .. tostring(response) end
+    local okJ, data = pcall(function() return HttpService:JSONDecode(response) end)
+    if not okJ then return nil, "parse failed: " .. tostring(response):sub(1, 200) end
+    local results = {}
+    for _, item in ipairs((data and data.data) or {}) do
+        table.insert(results, {
+            id      = item.id,
+            name    = item.name,
+            creator = item.creatorName,
+            price   = item.price,
+        })
+    end
+    return {
+        keyword   = keyword,
+        assetType = assetType,
+        count     = #results,
+        items     = results,
+        note      = (assetType == "Audio") and "audio 公开 search 自 2024 后受限, 结果可能为空" or nil,
+    }
 end
 
 ----------------------------------------------------------------------

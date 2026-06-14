@@ -154,6 +154,41 @@ def output_clear():
     return call("/output/clear")
 
 
+def output_history(limit=200, level=None):
+    """LogService:GetLogHistory() — Studio 启动至今所有 log (不限 plugin 加载后)。"""
+    p = {"limit": limit}
+    if level:
+        p["level"] = level
+    return call("/output/history", p)
+
+
+# ---- Sound / Audio probe-play-stop --------------------------------------
+
+def sound_probe(asset_id, timeout=5):
+    return call("/sound/probe", {"id": asset_id, "timeout": timeout})
+
+
+def sound_play(asset_id, volume=0.4, duration=8, looped=False):
+    return call("/sound/play", body={
+        "id": asset_id, "volume": volume,
+        "duration": duration, "looped": looped,
+    })
+
+
+def sound_stop():
+    return call("/sound/stop")
+
+
+def market_info(asset_id):
+    return call("/market/info", {"id": asset_id})
+
+
+def market_search(keyword, asset_type="Model", limit=30):
+    return call("/market/search", {
+        "keyword": keyword, "assetType": asset_type, "limit": limit,
+    })
+
+
 # ---- Batch --------------------------------------------------------------
 
 class Batch:
